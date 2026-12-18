@@ -11,7 +11,7 @@ Sometimes I need a way to get an image from my iPhone to my PC. After experienci
 ## What it does
 
 - **One tap from the iPhone Share sheet** (an Apple Shortcut), no app to install on the phone
-- **Full quality:** the original file arrives byte for byte; a 24.5-megapixel photo keeps its camera info (EXIF)
+- **Full quality:** full resolution, no compression step; a 24.5-megapixel photo arrived with its camera info (EXIF) intact (see [Limitations](#limitations) for HEIC)
 - **Sorted like AirDrop:** photos and videos go to `Pictures\Phone Media`, documents and audio to `Downloads\Phone Files`
 - **Windows notification** when something arrives; clicking it opens the folder
 - **Double-click to start** (`start-lizard-drop.cmd`), close the window to stop
@@ -22,10 +22,11 @@ Sometimes I need a way to get an image from my iPhone to my PC. After experienci
 iPhone Share sheet                         Windows PC (same Wi-Fi)
 ┌───────────────────┐   HTTP POST /upload   ┌──────────────────────────────┐
 │ Shortcut          │ ────────────────────> │ FastAPI receiver (port 8765) │
-│ - the file        │   header: X-API-Key   │ 1. check the key       → 401 │
-│ - the secret key  │                       │ 2. check the file type → 415 │
-└───────────────────┘ <──────────────────── │ 3. save it safely      → 413 │
-                         200 + saved name   │ 4. show a notification       │
+│ - the file        │   header: X-API-Key   │ 1. check the key, before the │
+│ - the secret key  │                       │    upload is read      → 401 │
+└───────────────────┘ <──────────────────── │ 2. check the file type → 415 │
+                         201 + saved name   │ 3. save it safely      → 413 │
+                                            │ 4. log it, notify me         │
                                             └──────────────────────────────┘
 ```
 
@@ -37,27 +38,30 @@ Anyone on the same Wi-Fi can reach the PC, so the receiver treats every upload a
 
 | Risk | What stops it |
 |---|---|
-| Someone else on the Wi-Fi sends files | A secret key in the `X-API-Key` header, compared with `secrets.compare_digest` (same speed whether the first or last character is wrong, so the key can't be guessed by timing) |
-| The key is missing from the settings | **Fails closed:** with no key configured, every upload is refused |
-| A file name like `..\..\Desktop\evil.jpg` escapes the folder (path traversal) | Only the last part of the name is kept, and anything but letters, digits, `-` and `_` becomes `_` |
+| Someone else on the Wi-Fi sends files | A secret key in the `X-API-Key` header, compared with `secrets.compare_digest` (same speed whether the first or last character is wrong, so the key can't be guessed by timing). The key is checked in a middleware **before the upload is read**, so a stranger can't make the PC store anything, even temporarily |
+| The key is missing from the settings | **Fails closed:** with no key configured, every request except the status page is refused |
+| A strange key (e.g. with `é`) crashes the server | Keys are compared as bytes, so any wrong key is a plain 401 |
+| A file name like `..\..\Desktop\evil.jpg` escapes the folder (path traversal) | Only the last part of the name is kept; the stem keeps letters (any language), digits, `-` and `_`, and everything else (including invisible right-to-left characters that disguise `.exe` names) becomes `_` |
 | Runnable files (`.exe`, `.bat`, `.ps1`) | An allowlist of photo, video, audio and document types; everything else gets 415 |
-| A huge upload fills the disk | Copied 1 MB at a time with a 4 GB limit; a too-large file is deleted, not left half-written |
+| A document carries a macro or a zipped program | Documents are tagged with Windows' **Mark of the Web** (like a browser download), so Office opens them in Protected View and Windows warns before running anything unpacked from them |
+| A huge upload fills the disk | Refused up front if the declared size is over 4 GB; otherwise copied 1 MB at a time and stopped at 4 GB |
+| A failed upload leaves a broken file | Any failure while saving (too large, disk full, crash) deletes the half-written file |
 | Same name sent twice overwrites the first | Files are created with `open(path, "xb")` (fails if the name exists), then `-1`, `-2`... Checking and creating in one step avoids a race between two uploads |
 | A click on the notification runs a received file | Clicking opens the **folder**, never the file |
+| Nobody notices an attack | Every save and every refusal is logged with the sender's IP address, in the window and in `lizard-drop.log` |
+| The API describes itself to the whole network | FastAPI's `/docs` pages are turned off, and replies don't reveal folder paths on the PC |
 | The PC is reachable from outside | A Windows Firewall rule allows port 8765 only on the **Private** network profile and only from the **local subnet** |
 
 Photos never go to a cloud service: phone and PC talk directly over the home network. The key lives in `.env`, which git ignores.
 
 ## Run it from a fresh clone (Windows)
 
-You need [uv](https://docs.astral.sh/uv/) (`winget install astral-sh.uv`).
+You need [uv](https://docs.astral.sh/uv/) (`winget install astral-sh.uv`). `uv sync` installs Python 3.13 if needed and the exact package versions in `uv.lock`.
 
 ```powershell
 git clone https://github.com/daliz4rd/lizard-drop.git
 cd lizard-drop
-uv python install 3.13
-uv venv --python 3.13
-uv pip install -r requirements.txt
+uv sync
 copy .env.example .env
 ```
 
@@ -92,9 +96,20 @@ Replace `<PC_IP_ADDRESS>` with your PC's address. Now share any photo, video or 
 
 ```powershell
 uv run pytest -q
+uv run ruff check
 ```
 
-20 tests cover the key check (missing, wrong, not configured), file types and where they're saved, the size limit and cleanup, path traversal, name cleaning, no overwrites, and the notification (including that a failed notification doesn't fail the upload). Tests save into temporary folders and never pop up real notifications.
+The tests cover the key check (missing, wrong, not configured, unusual characters, and that a wrong key is refused before the upload is read), file types and where they're saved, Mark of the Web, the size limit and cleanup after any failure, path traversal, name cleaning, no overwrites, logging, and the notification (including that a failed notification doesn't fail the upload). Tests save into temporary folders and never pop up real notifications. GitHub Actions runs them on Windows for every push.
+
+## Limitations
+
+Honest trade-offs, chosen for a single-user tool on a home network:
+
+- **Plain HTTP, not HTTPS.** The key and the files cross the Wi-Fi unencrypted. On a WPA2 home network, anyone who knows the Wi-Fi password could in principle capture them. HTTPS would need a self-signed certificate trusted on the iPhone, which is fiddly with Shortcuts. Don't use it on shared or public Wi-Fi.
+- **One reusable key.** Whoever has the key can send files until it's changed in `.env` and in the Shortcut.
+- **The PC's IP address is typed into the Shortcut.** If the router gives the PC a new address, the Shortcut stops working until it's updated (or the address is reserved in the router).
+- **HEIC may arrive as JPEG.** iOS can convert photos when the Shortcut receives them; whether the original HEIC is ever sent hasn't been verified yet.
+- **Windows only.** It saves to Windows folders and uses Windows notifications.
 
 ## What I learned
 
