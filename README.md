@@ -1,2 +1,110 @@
-# lizard-drop
-One-tap send iPhone photos to Windows PC without another app or having to switch windows
+# Lizard Drop
+
+Send full-quality photos, videos and documents from my iPhone to my Windows PC in one tap, straight from the Share sheet. It works like AirDrop, but between an iPhone and Windows, and nothing ever leaves my home Wi-Fi.
+
+<!-- Demo GIF: sharing a photo on the iPhone, the notification popping up on the PC -->
+
+## The problem
+
+Sometimes I need a way to get an image from my iPhone to my PC. After experiencing the seamlessness of AirDrop, I felt bitter pangs of frustration every time I attached whatever image or file I needed to an email draft or ran out of space on Google Drive, or found that my desired photo had been compressed to the point of looking like it had been taken by a one-half megapixel potato. I designed Lizard Drop to bring that nice "AirDrop" feeling to a Windows/iPhone ecosystem. Context switching is the enemy of the neurodivergent individual. Now I can pick a photo, tap share, tap LizardDrop, and the file I need is right on my computer where I can use it to do something like put my dog in space in Photoshop.
+
+## What it does
+
+- **One tap from the iPhone Share sheet** (an Apple Shortcut), no app to install on the phone
+- **Full quality:** the original file arrives byte for byte; a 24.5-megapixel photo keeps its camera info (EXIF)
+- **Sorted like AirDrop:** photos and videos go to `Pictures\Phone Media`, documents and audio to `Downloads\Phone Files`
+- **Windows notification** when something arrives; clicking it opens the folder
+- **Double-click to start** (`start-lizard-drop.cmd`), close the window to stop
+
+## How it works
+
+```
+iPhone Share sheet                         Windows PC (same Wi-Fi)
+┌───────────────────┐   HTTP POST /upload   ┌──────────────────────────────┐
+│ Shortcut          │ ────────────────────> │ FastAPI receiver (port 8765) │
+│ - the file        │   header: X-API-Key   │ 1. check the key       → 401 │
+│ - the secret key  │                       │ 2. check the file type → 415 │
+└───────────────────┘ <──────────────────── │ 3. save it safely      → 413 │
+                         200 + saved name   │ 4. show a notification       │
+                                            └──────────────────────────────┘
+```
+
+The receiver is a small web API written in Python with **FastAPI**. The phone side is the built-in **Shortcuts** app: a "Get Contents of URL" action that POSTs the shared file as a form upload. (A native iOS app would need a Mac and a paid Apple developer account; Shortcuts needs neither.)
+
+## Security and privacy
+
+Anyone on the same Wi-Fi can reach the PC, so the receiver treats every upload as untrusted:
+
+| Risk | What stops it |
+|---|---|
+| Someone else on the Wi-Fi sends files | A secret key in the `X-API-Key` header, compared with `secrets.compare_digest` (same speed whether the first or last character is wrong, so the key can't be guessed by timing) |
+| The key is missing from the settings | **Fails closed:** with no key configured, every upload is refused |
+| A file name like `..\..\Desktop\evil.jpg` escapes the folder (path traversal) | Only the last part of the name is kept, and anything but letters, digits, `-` and `_` becomes `_` |
+| Runnable files (`.exe`, `.bat`, `.ps1`) | An allowlist of photo, video, audio and document types; everything else gets 415 |
+| A huge upload fills the disk | Copied 1 MB at a time with a 4 GB limit; a too-large file is deleted, not left half-written |
+| Same name sent twice overwrites the first | Files are created with `open(path, "xb")` (fails if the name exists), then `-1`, `-2`... Checking and creating in one step avoids a race between two uploads |
+| A click on the notification runs a received file | Clicking opens the **folder**, never the file |
+| The PC is reachable from outside | A Windows Firewall rule allows port 8765 only on the **Private** network profile and only from the **local subnet** |
+
+Photos never go to a cloud service: phone and PC talk directly over the home network. The key lives in `.env`, which git ignores.
+
+## Run it from a fresh clone (Windows)
+
+You need [uv](https://docs.astral.sh/uv/) (`winget install astral-sh.uv`).
+
+```powershell
+git clone https://github.com/daliz4rd/lizard-drop.git
+cd lizard-drop
+uv python install 3.13
+uv venv --python 3.13
+uv pip install -r requirements.txt
+copy .env.example .env
+```
+
+Put a long random key in `.env` (replace `<YOUR_SECRET_KEY>`). One way to make one:
+
+```powershell
+uv run python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+**Let the phone reach the PC** (once, in PowerShell as administrator). In Windows Settings, set your home Wi-Fi to **Private**, then:
+
+```powershell
+New-NetFirewallRule -DisplayName "Lizard Drop" -Direction Inbound -Protocol TCP -LocalPort 8765 -Profile Private -RemoteAddress LocalSubnet -Action Allow
+```
+
+**Start the receiver:** double-click `start-lizard-drop.cmd`. Find the PC's address with `ipconfig` (the IPv4 address of your Wi-Fi adapter, e.g. `192.168.1.20`). Opening `http://<PC_IP_ADDRESS>:8765/` in Safari on the phone should show `{"status":"ready"}`.
+
+### The iPhone Shortcut
+
+In the Shortcuts app, make a new shortcut called **LizardDrop**:
+
+1. Set it to receive **Images, Media, PDFs and Files** from the **Share Sheet** (built and tested on iOS 27.2).
+2. Add **Get Contents of URL**:
+   - URL: `http://<PC_IP_ADDRESS>:8765/upload` (`http`, not `https`)
+   - Method: **POST**
+   - Headers: `X-API-Key` = your key from `.env`
+   - Request Body: **Form**, one **File** field named `file`, set to **Shortcut Input**
+
+Replace `<PC_IP_ADDRESS>` with your PC's address. Now share any photo, video or PDF to **LizardDrop**.
+
+## Tests
+
+```powershell
+uv run pytest -q
+```
+
+20 tests cover the key check (missing, wrong, not configured), file types and where they're saved, the size limit and cleanup, path traversal, name cleaning, no overwrites, and the notification (including that a failed notification doesn't fail the upload). Tests save into temporary folders and never pop up real notifications.
+
+## What I learned
+
+- **Networking basics:** IP addresses, ports, why a server must listen on `0.0.0.0` to be reachable from the Wi-Fi, and how Windows Firewall profiles (Private vs Public) and a local-subnet rule limit who can connect.
+- **Building an API:** FastAPI endpoints, file uploads, headers, and HTTP status codes (401, 413, 415, 422).
+- **Thinking like an attacker:** the sender controls the file name, so a name is input to validate, not trust. Fail closed. Do a check and an action in one step to avoid race conditions.
+- **Designing for the failure case:** a side feature (the notification) failing must never break the main job (saving the file).
+- **Testing with pytest:** fixtures, `monkeypatch` and temporary folders, so the tests never touch my real Pictures folder.
+- **Building for real daily use:** the tool isn't done until I can use it on my own: start it with a double-click, get told when something arrives, open files from pinned folders.
+
+## Ideas for later
+
+Sending links and text to the PC clipboard, sending multiple photos at once, PC to phone, and starting with Windows.
