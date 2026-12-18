@@ -12,8 +12,9 @@ jobs:
     # Windows, because the receiver uses Windows paths, notifications and Mark of the Web
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      # Actions are pinned to an exact commit: a tag like v7 can be moved to different code later
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       - name: Install exactly what uv.lock says
         run: uv sync --locked
       - name: Lint
