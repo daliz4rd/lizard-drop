@@ -88,6 +88,19 @@ def copy_with_limit(source, target, limit):
     return total
 
 
+def notify_arrival(saved_file):
+    """Pop up a Windows notification; clicking it opens the folder (never runs the file)."""
+    try:
+        from windows_toasts import Toast, WindowsToaster
+
+        toast = Toast([f"Received {saved_file.name}", f"Saved in {saved_file.parent.name}"])
+        toast.launch_action = saved_file.parent.as_uri()
+        WindowsToaster("Lizard Drop").show_toast(toast)
+    except Exception as error:
+        # The file is already saved; a missing pop-up must not turn that into a failure
+        print(f"Lizard Drop: saved {saved_file.name}, but the notification failed: {error!r}")
+
+
 @app.get("/")
 def status():
     return {"status": "ready"}
@@ -113,4 +126,7 @@ def receive_file(file: UploadFile, x_api_key: str | None = Header(default=None))
     if size is None:
         destination.unlink()
         raise HTTPException(status_code=413, detail="File too large")
+
+    # 4. Let me know it arrived
+    notify_arrival(destination)
     return {"saved_as": destination.name, "saved_in": str(folder), "size": size}
