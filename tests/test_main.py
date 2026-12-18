@@ -8,30 +8,37 @@ GOOD_KEY = "test-key-123"
 
 
 @pytest.fixture(autouse=True)
-def test_setup(tmp_path, monkeypatch):
-    """Every test saves into a temporary folder and uses a known key."""
-    monkeypatch.setattr(main, "SAVE_DIR", tmp_path)
+def folders(tmp_path, monkeypatch):
+    """Every test saves into temporary folders and uses a known key."""
+    media = tmp_path / "media"
+    docs = tmp_path / "docs"
+    monkeypatch.setattr(main, "MEDIA_DIR", media)
+    monkeypatch.setattr(main, "DOCS_DIR", docs)
     monkeypatch.setenv("LIZARD_DROP_KEY", GOOD_KEY)
-    return tmp_path
+    return media, docs
 
 
-def upload(name, contents=b"fake photo bytes", key=GOOD_KEY):
+def upload(name, contents=b"fake file bytes", key=GOOD_KEY):
     headers = {"X-API-Key": key} if key else {}
     return client.post("/upload", files={"file": (name, contents)}, headers=headers)
 
 
+def saved_files(folders):
+    return [p.name for folder in folders if folder.exists() for p in folder.iterdir()]
+
+
 # --- secret key ---
 
-def test_correct_key_saves_photo(test_setup):
+def test_correct_key_saves_photo(folders):
+    media, _ = folders
     response = upload("IMG_0001.HEIC")
     assert response.status_code == 200
-    assert (test_setup / "IMG_0001.heic").read_bytes() == b"fake photo bytes"
+    assert (media / "IMG_0001.heic").read_bytes() == b"fake file bytes"
 
 
-def test_missing_key_is_refused(test_setup):
-    response = upload("IMG_0001.jpg", key=None)
-    assert response.status_code == 401
-    assert list(test_setup.iterdir()) == []
+def test_missing_key_is_refused(folders):
+    assert upload("IMG_0001.jpg", key=None).status_code == 401
+    assert saved_files(folders) == []
 
 
 def test_wrong_key_is_refused():
@@ -43,19 +50,40 @@ def test_no_key_configured_refuses_everything(monkeypatch):
     assert upload("IMG_0001.jpg").status_code == 401
 
 
-# --- file type and size ---
+# --- file types and where they go ---
 
-def test_non_photo_type_is_refused(test_setup):
-    response = upload("virus.exe")
-    assert response.status_code == 415
-    assert list(test_setup.iterdir()) == []
+def test_video_goes_to_media_folder(folders):
+    media, _ = folders
+    assert upload("clip.MOV").status_code == 200
+    assert (media / "clip.mov").exists()
 
 
-def test_too_large_is_refused(test_setup, monkeypatch):
+def test_document_goes_to_docs_folder(folders):
+    _, docs = folders
+    assert upload("report.pdf").status_code == 200
+    assert (docs / "report.pdf").exists()
+
+
+@pytest.mark.parametrize("name", ["virus.exe", "run.bat", "script.ps1", "noextension"])
+def test_runnable_or_unknown_types_are_refused(folders, name):
+    assert upload(name).status_code == 415
+    assert saved_files(folders) == []
+
+
+# --- size limit ---
+
+def test_too_large_is_refused_and_cleaned_up(folders, monkeypatch):
     monkeypatch.setattr(main, "MAX_BYTES", 10)
+    monkeypatch.setattr(main, "CHUNK_BYTES", 4)
     response = upload("big.jpg", contents=b"x" * 11)
     assert response.status_code == 413
-    assert list(test_setup.iterdir()) == []
+    assert saved_files(folders) == []
+
+
+def test_exactly_at_limit_is_accepted(monkeypatch):
+    monkeypatch.setattr(main, "MAX_BYTES", 10)
+    monkeypatch.setattr(main, "CHUNK_BYTES", 4)
+    assert upload("ok.jpg", contents=b"x" * 10).status_code == 200
 
 
 # --- safe file names ---
@@ -65,10 +93,10 @@ def test_too_large_is_refused(test_setup, monkeypatch):
     "../../Desktop/evil.jpg",
     "C:\\Windows\\evil.jpg",
 ])
-def test_path_traversal_stays_in_folder(test_setup, sent_name):
-    response = upload(sent_name)
-    assert response.status_code == 200
-    assert (test_setup / "evil.jpg").exists()
+def test_path_traversal_stays_in_folder(folders, sent_name):
+    media, _ = folders
+    assert upload(sent_name).status_code == 200
+    assert (media / "evil.jpg").exists()
 
 
 def test_odd_characters_are_replaced():
@@ -77,9 +105,10 @@ def test_odd_characters_are_replaced():
 
 # --- no silent overwrites ---
 
-def test_same_name_twice_keeps_both(test_setup):
+def test_same_name_twice_keeps_both(folders):
+    media, _ = folders
     upload("IMG_0001.jpg", contents=b"first")
     response = upload("IMG_0001.jpg", contents=b"second")
     assert response.json()["saved_as"] == "IMG_0001-1.jpg"
-    assert (test_setup / "IMG_0001.jpg").read_bytes() == b"first"
-    assert (test_setup / "IMG_0001-1.jpg").read_bytes() == b"second"
+    assert (media / "IMG_0001.jpg").read_bytes() == b"first"
+    assert (media / "IMG_0001-1.jpg").read_bytes() == b"second"

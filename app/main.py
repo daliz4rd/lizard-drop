@@ -11,14 +11,27 @@ load_dotenv()
 
 app = FastAPI(title="Lizard Drop")
 
-# Where photos are saved: C:\Users\<name>\Pictures\FromPhone
-SAVE_DIR = Path.home() / "Pictures" / "FromPhone"
+# Where files are saved, like AirDrop on a Mac: photos/videos to Pictures, the rest to Downloads
+MEDIA_DIR = Path.home() / "Pictures" / "Phone Media"
+DOCS_DIR = Path.home() / "Downloads" / "Phone Files"
 
-# Only these file types are accepted (photo formats an iPhone can send)
-ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".webp", ".dng"}
+# Only these file types are accepted. Anything that can run (.exe, .bat, .ps1...) stays blocked.
+MEDIA_EXTENSIONS = {
+    ".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".webp", ".dng", ".tif", ".tiff",
+    ".mov", ".mp4", ".m4v",
+}
+DOC_EXTENSIONS = {
+    ".pdf", ".txt", ".md", ".rtf", ".csv", ".json",
+    ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+    ".pages", ".numbers", ".key",
+    ".m4a", ".mp3", ".wav",
+    ".vcf", ".ics", ".zip",
+}
+ALLOWED_EXTENSIONS = MEDIA_EXTENSIONS | DOC_EXTENSIONS
 
-# Largest accepted file: 100 MB (a 48 MP ProRAW photo can be around 75 MB)
-MAX_BYTES = 100 * 1024 * 1024
+# Largest accepted file: 4 GB (long 4K videos are big)
+MAX_BYTES = 4 * 1024 * 1024 * 1024
+CHUNK_BYTES = 1024 * 1024  # copy 1 MB at a time, so a huge file never sits in memory
 
 
 def key_is_valid(sent_key):
@@ -32,18 +45,25 @@ def key_is_valid(sent_key):
 
 
 def safe_filename(sent_name):
-    """Turn a sender-chosen name into a plain name that can't leave SAVE_DIR."""
+    """Turn a sender-chosen name into a plain name that can't leave the save folder."""
     # Keep only the last part: "..\..\Desktop\evil.jpg" becomes "evil.jpg"
     name = Path(sent_name or "").name
     stem = Path(name).stem
     extension = Path(name).suffix.lower()
     # Replace anything that isn't a letter, digit, dash or underscore
-    stem = re.sub(r"[^A-Za-z0-9_-]", "_", stem)[:100] or "photo"
+    stem = re.sub(r"[^A-Za-z0-9_-]", "_", stem)[:100] or "file"
     return stem + extension
 
 
-def save_without_overwriting(folder, filename, contents):
-    """Save the bytes under a name that isn't taken yet; return the path used."""
+def folder_for(filename):
+    """Photos and videos go to Pictures; everything else to Downloads."""
+    if Path(filename).suffix in MEDIA_EXTENSIONS:
+        return MEDIA_DIR
+    return DOCS_DIR
+
+
+def create_new_file(folder, filename):
+    """Open a brand-new file, adding -1, -2... instead of overwriting; return (path, file)."""
     stem = Path(filename).stem
     extension = Path(filename).suffix
     number = 0
@@ -52,11 +72,20 @@ def save_without_overwriting(folder, filename, contents):
         destination = folder / candidate
         try:
             # "xb" = create a new file for bytes, and fail if it already exists
-            with open(destination, "xb") as new_file:
-                new_file.write(contents)
-            return destination
+            return destination, open(destination, "xb")
         except FileExistsError:
             number += 1
+
+
+def copy_with_limit(source, target, limit):
+    """Copy in chunks; return the total size, or None as soon as it goes over the limit."""
+    total = 0
+    while chunk := source.read(CHUNK_BYTES):
+        total += len(chunk)
+        if total > limit:
+            return None
+        target.write(chunk)
+    return total
 
 
 @app.get("/")
@@ -65,22 +94,23 @@ def status():
 
 
 @app.post("/upload")
-def receive_photo(file: UploadFile, x_api_key: str | None = Header(default=None)):
+def receive_file(file: UploadFile, x_api_key: str | None = Header(default=None)):
     # 1. Is this really my phone?
     if not key_is_valid(x_api_key):
         raise HTTPException(status_code=401, detail="Missing or wrong key")
 
-    # 2. Is it a photo type we accept?
+    # 2. Is it a file type we accept?
     filename = safe_filename(file.filename)
     if Path(filename).suffix not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=415, detail="File type not allowed")
 
-    # 3. Is it small enough? Read at most one byte over the limit, never the whole thing
-    contents = file.file.read(MAX_BYTES + 1)
-    if len(contents) > MAX_BYTES:
+    # 3. Save it under a new name, stopping (and cleaning up) if it's too large
+    folder = folder_for(filename)
+    folder.mkdir(parents=True, exist_ok=True)
+    destination, new_file = create_new_file(folder, filename)
+    with new_file:
+        size = copy_with_limit(file.file, new_file, MAX_BYTES)
+    if size is None:
+        destination.unlink()
         raise HTTPException(status_code=413, detail="File too large")
-
-    # 4. Save it without replacing an existing photo
-    SAVE_DIR.mkdir(parents=True, exist_ok=True)
-    destination = save_without_overwriting(SAVE_DIR, filename, contents)
-    return {"saved_as": destination.name, "size": len(contents)}
+    return {"saved_as": destination.name, "saved_in": str(folder), "size": size}
