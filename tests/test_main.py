@@ -15,7 +15,13 @@ def folders(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "MEDIA_DIR", media)
     monkeypatch.setattr(main, "DOCS_DIR", docs)
     monkeypatch.setenv("LIZARD_DROP_KEY", GOOD_KEY)
+    # Record notifications instead of popping real ones up during tests
+    notified.clear()
+    monkeypatch.setattr(main, "notify_arrival", notified.append)
     return media, docs
+
+
+notified = []
 
 
 def upload(name, contents=b"fake file bytes", key=GOOD_KEY):
@@ -101,6 +107,36 @@ def test_path_traversal_stays_in_folder(folders, sent_name):
 
 def test_odd_characters_are_replaced():
     assert main.safe_filename("my photo!.JPG") == "my_photo_.jpg"
+
+
+# --- arrival notification ---
+
+def test_saved_file_triggers_one_notification(folders):
+    media, _ = folders
+    upload("IMG_0001.jpg")
+    assert notified == [media / "IMG_0001.jpg"]
+
+
+def test_refused_upload_sends_no_notification():
+    upload("IMG_0001.jpg", key="guess")
+    upload("virus.exe")
+    assert notified == []
+
+
+def test_notification_failure_still_saves(folders, monkeypatch):
+    media, _ = folders
+    monkeypatch.undo()  # put the real notify_arrival back...
+    monkeypatch.setattr(main, "MEDIA_DIR", media)
+    monkeypatch.setenv("LIZARD_DROP_KEY", GOOD_KEY)
+
+    def broken_toaster(*args, **kwargs):
+        raise RuntimeError("notifications unavailable")
+
+    import windows_toasts
+    monkeypatch.setattr(windows_toasts, "WindowsToaster", broken_toaster)  # ...but make Windows refuse
+    response = upload("IMG_0001.jpg")
+    assert response.status_code == 200
+    assert (media / "IMG_0001.jpg").exists()
 
 
 # --- no silent overwrites ---
