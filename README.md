@@ -2,7 +2,9 @@
 
 Send full-quality photos, videos and documents from my iPhone to my Windows PC in one tap, straight from the Share sheet. It works like AirDrop, but between an iPhone and Windows, and nothing ever leaves my home Wi-Fi.
 
-<!-- Demo GIF: sharing a photo on the iPhone, the notification popping up on the PC -->
+## Demo
+
+[Watch the demo (8 seconds)](docs/lizard-drop-demo.mp4): pick a photo, tap **Share**, tap **LizardDrop**, done. The white circles show each tap; contacts in the share sheet are blurred.
 
 ## The problem
 
@@ -77,7 +79,9 @@ uv run python -c "import secrets; print(secrets.token_urlsafe(32))"
 New-NetFirewallRule -DisplayName "Lizard Drop" -Direction Inbound -Protocol TCP -LocalPort 8765 -Profile Private -RemoteAddress LocalSubnet -Action Allow
 ```
 
-**Start the receiver:** double-click `start-lizard-drop.cmd`. Find the PC's address with `ipconfig` (the IPv4 address of your Wi-Fi adapter, e.g. `192.168.1.20`). Opening `http://<PC_IP_ADDRESS>:8765/` in Safari on the phone should show `{"status":"ready"}`.
+**Start the receiver:** double-click `start-lizard-drop.cmd`. Find the PC's name with `hostname` in PowerShell. Opening `http://<PC_NAME>.local:8765/` in Safari on the phone should show `{"status":"ready"}`.
+
+The phone finds the PC by name (mDNS, the `.local` names devices answer to on a home network), so it keeps working when the router hands the PC a new IP address. If the name doesn't work on your network, use the PC's IPv4 address from `ipconfig` instead (e.g. `192.168.1.20`) and reserve it in your router so it doesn't change.
 
 ### The iPhone Shortcut
 
@@ -85,12 +89,12 @@ In the Shortcuts app, make a new shortcut called **LizardDrop**:
 
 1. Set it to receive **Images, Media, PDFs and Files** from the **Share Sheet** (built and tested on iOS 27.2).
 2. Add **Get Contents of URL**:
-   - URL: `http://<PC_IP_ADDRESS>:8765/upload` (`http`, not `https`)
+   - URL: `http://<PC_NAME>.local:8765/upload` (`http`, not `https`, and ending in `/upload`)
    - Method: **POST**
    - Headers: `X-API-Key` = your key from `.env`
    - Request Body: **Form**, one **File** field named `file`, set to **Shortcut Input**
 
-Replace `<PC_IP_ADDRESS>` with your PC's address. Now share any photo, video or PDF to **LizardDrop**.
+Replace `<PC_NAME>` with your PC's name. Now share any photo, video or PDF to **LizardDrop**.
 
 ## Tests
 
@@ -107,7 +111,7 @@ Honest trade-offs, chosen for a single-user tool on a home network:
 
 - **Plain HTTP, not HTTPS.** The key and the files cross the Wi-Fi unencrypted. On a WPA2 home network, anyone who knows the Wi-Fi password could in principle capture them. HTTPS would need a self-signed certificate trusted on the iPhone, which is fiddly with Shortcuts. Don't use it on shared or public Wi-Fi.
 - **One reusable key.** Whoever has the key can send files until it's changed in `.env` and in the Shortcut.
-- **The PC's IP address is typed into the Shortcut.** If the router gives the PC a new address, the Shortcut stops working until it's updated (or the address is reserved in the router).
+- **The PC's name is typed into the Shortcut.** Renaming the PC breaks the Shortcut until it's updated. (It used to hold the IP address, which broke two days in when the router gave the PC a new address; the name survives that.)
 - **HEIC may arrive as JPEG.** iOS can convert photos when the Shortcut receives them; whether the original HEIC is ever sent hasn't been verified yet.
 - **Windows only.** It saves to Windows folders and uses Windows notifications.
 
