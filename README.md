@@ -17,7 +17,8 @@ Sometimes I need a way to get an image from my iPhone to my PC. After experienci
 - **Full quality:** full resolution, no compression step; a 24.5-megapixel photo arrived with its camera info (EXIF) intact (see [Limitations](#limitations) for HEIC)
 - **Sorted like AirDrop:** photos and videos go to `Pictures\Phone Media`, documents and audio to `Downloads\Phone Files`
 - **Windows notification** about 5 seconds after the last file arrives; clicking it opens the folder (a mix of photos and documents gets one per folder)
-- **Double-click to start** (`start-lizard-drop.cmd`), close the window to stop
+- **"Hi Lizard Drop" / "Bye Lizard Drop"** in the Start menu (or a launcher such as Flow Launcher) open and close the receiver, so it only listens while I'm using it
+- **Or double-click to start** (`start-lizard-drop.cmd`), close the window to stop
 
 ## How it works
 
@@ -83,6 +84,16 @@ New-NetFirewallRule -DisplayName "Lizard Drop" -Direction Inbound -Protocol TCP 
 **Start the receiver:** double-click `start-lizard-drop.cmd`. Find the PC's name with `hostname` in PowerShell. Opening `http://<PC_NAME>.local:8765/` in Safari on the phone should show `{"status":"ready"}`.
 
 The phone finds the PC by name (mDNS, the `.local` names devices answer to on a home network), so it keeps working when the router hands the PC a new IP address. If the name doesn't work on your network, use the PC's IPv4 address from `ipconfig` instead (e.g. `192.168.1.20`) and reserve it in your router so it doesn't change.
+
+### Hi and bye (optional)
+
+Run this once in PowerShell, from the project folder, to add two Start menu shortcuts:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\add-shortcuts.ps1
+```
+
+**Hi Lizard Drop** opens the receiver, minimised on the taskbar. **Bye Lizard Drop** stops it: it presses Ctrl+C for you, and only forces it if it freezes. A notification confirms each one. If you move the project folder, run the command again.
 
 ### The iPhone Shortcut
 
