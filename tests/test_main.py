@@ -1,5 +1,6 @@
 import logging
 import os
+import threading
 
 import pytest
 from fastapi.testclient import TestClient
@@ -39,6 +40,35 @@ def toasts(monkeypatch):
 
     monkeypatch.setattr(windows_toasts, "WindowsToaster", RecordingToaster)
     return shown
+
+
+@pytest.fixture(autouse=True)
+def countdowns(monkeypatch):
+    """Swap the real 5-second countdown for one that rings only when a test says so."""
+
+    class FakeTimer:
+        ticking = []
+
+        def __init__(self, seconds, job, args):
+            self.job, self.args = job, args
+
+        def start(self):
+            self.ticking.append(self)
+
+        def cancel(self):
+            if self in self.ticking:
+                self.ticking.remove(self)
+
+        @classmethod
+        def ring(cls):
+            while cls.ticking:
+                timer = cls.ticking.pop(0)
+                timer.job(*timer.args)
+
+    monkeypatch.setattr(main, "Timer", FakeTimer)
+    main.waiting.clear()
+    main.timers.clear()
+    return FakeTimer
 
 
 @pytest.fixture
@@ -237,21 +267,78 @@ def test_names_are_cleaned(sent_name, expected):
 # --- arrival notification ---
 
 
-def test_saved_file_triggers_one_notification(folders, toasts):
+def test_one_file_is_announced_by_name(folders, toasts, countdowns):
     media, _ = folders
     upload("IMG_0001.jpg")
+    assert toasts == []  # not yet: more files may be coming
+    countdowns.ring()
     assert len(toasts) == 1
     assert toasts[0].text_fields[0] == "Received IMG_0001.jpg"
     assert toasts[0].launch_action == media.as_uri()  # opens the folder, not the file
 
 
-def test_refused_upload_sends_no_notification(toasts):
+def test_several_files_share_one_notification(toasts, countdowns):
+    for number in range(18):
+        upload(f"IMG_{number}.jpg")
+    countdowns.ring()
+    assert [toast.text_fields[0] for toast in toasts] == ["Received 18 files"]
+
+
+def test_new_file_replaces_the_countdown(countdowns):
+    upload("a.jpg")
+    upload("b.jpg")
+    assert len(countdowns.ticking) == 1  # the first one was cancelled, not left ticking
+
+
+def test_list_is_emptied_after_the_notification(toasts, countdowns):
+    upload("a.jpg")
+    upload("b.jpg")
+    countdowns.ring()
+    upload("c.jpg")
+    countdowns.ring()
+    assert [toast.text_fields[0] for toast in toasts] == ["Received 2 files", "Received c.jpg"]
+
+
+def test_each_folder_gets_its_own_notification(folders, toasts, countdowns):
+    media, docs = folders
+    upload("a.jpg")
+    upload("b.jpg")
+    upload("report.pdf")
+    countdowns.ring()
+    assert {toast.launch_action: toast.text_fields[0] for toast in toasts} == {
+        media.as_uri(): "Received 2 files",
+        docs.as_uri(): "Received report.pdf",
+    }
+
+
+def test_countdown_that_rings_too_late_to_cancel_is_harmless(folders, toasts, countdowns):
+    media, _ = folders
+    upload("a.jpg")
+    main.show_batch(media)
+    main.show_batch(media)
+    assert len(toasts) == 1
+
+
+def test_real_countdown_restarts_and_rings_once(folders, toasts, monkeypatch):
+    media, _ = folders
+    monkeypatch.setattr(main, "Timer", threading.Timer)
+    monkeypatch.setattr(main, "BATCH_SECONDS", 0.3)
+    main.announce_later(media / "a.jpg")
+    first = main.timers[media]
+    main.announce_later(media / "b.jpg")
+    main.timers[media].join(timeout=5)
+    first.join(timeout=5)
+    assert [toast.text_fields[0] for toast in toasts] == ["Received 2 files"]
+
+
+def test_refused_upload_sends_no_notification(toasts, countdowns):
     upload("IMG_0001.jpg", key="guess")
     upload("virus.exe")
+    countdowns.ring()
     assert toasts == []
 
 
-def test_notification_failure_still_saves(folders, monkeypatch):
+def test_notification_failure_still_saves(folders, monkeypatch, countdowns, caplog):
     media, _ = folders
     import windows_toasts
 
@@ -260,7 +347,9 @@ def test_notification_failure_still_saves(folders, monkeypatch):
 
     monkeypatch.setattr(windows_toasts, "WindowsToaster", broken_toaster)
     assert upload("IMG_0001.jpg").status_code == 201
+    countdowns.ring()
     assert (media / "IMG_0001.jpg").exists()
+    assert "notification failed" in caplog.text
 
 
 # --- no silent overwrites ---
