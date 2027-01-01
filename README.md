@@ -13,9 +13,10 @@ Sometimes I need a way to get an image from my iPhone to my PC. After experienci
 ## What it does
 
 - **One tap from the iPhone Share sheet** (an Apple Shortcut), no app to install on the phone
+- **Several files at once:** select as many as you like; each one is sent and saved separately, with one notification for the batch
 - **Full quality:** full resolution, no compression step; a 24.5-megapixel photo arrived with its camera info (EXIF) intact (see [Limitations](#limitations) for HEIC)
 - **Sorted like AirDrop:** photos and videos go to `Pictures\Phone Media`, documents and audio to `Downloads\Phone Files`
-- **Windows notification** when something arrives; clicking it opens the folder
+- **Windows notification** about 5 seconds after the last file arrives; clicking it opens the folder (a mix of photos and documents gets one per folder)
 - **Double-click to start** (`start-lizard-drop.cmd`), close the window to stop
 
 ## How it works
@@ -88,13 +89,14 @@ The phone finds the PC by name (mDNS, the `.local` names devices answer to on a 
 In the Shortcuts app, make a new shortcut called **LizardDrop**:
 
 1. Set it to receive **Images, Media, PDFs and Files** from the **Share Sheet** (built and tested on iOS 27.2).
-2. Add **Get Contents of URL**:
+2. Add **Repeat with Each**, and set its items to **Shortcut Input**. This sends every file you select, one upload per file.
+3. Add **Get Contents of URL** and drag it between **Repeat with Each** and **End Repeat**:
    - URL: `http://<PC_NAME>.local:8765/upload` (`http`, not `https`, and ending in `/upload`)
    - Method: **POST**
    - Headers: `X-API-Key` = your key from `.env`
-   - Request Body: **Form**, one **File** field named `file`, set to **Shortcut Input**
+   - Request Body: **Form**, one **File** field named `file`, set to **Repeat Item** (the row may look empty after you pick it; the value is still there)
 
-Replace `<PC_NAME>` with your PC's name. Now share any photo, video or PDF to **LizardDrop**.
+Replace `<PC_NAME>` with your PC's name. Now share one or more photos, videos or PDFs to **LizardDrop**.
 
 ## Tests
 
@@ -103,7 +105,7 @@ uv run pytest -q
 uv run ruff check
 ```
 
-The tests cover the key check (missing, wrong, not configured, unusual characters, and that a wrong key is refused before the upload is read), file types and where they're saved, Mark of the Web, the size limit and cleanup after any failure, path traversal, name cleaning, no overwrites, logging, and the notification (including that a failed notification doesn't fail the upload). Tests save into temporary folders and never pop up real notifications. GitHub Actions runs them on Windows for every push.
+The tests cover the key check (missing, wrong, not configured, unusual characters, and that a wrong key is refused before the upload is read), file types and where they're saved, Mark of the Web, the size limit and cleanup after any failure, path traversal, name cleaning, no overwrites, logging, and the notification (one per batch and folder, and a failed notification doesn't fail the upload). Tests save into temporary folders and never pop up real notifications. GitHub Actions runs them on Windows for every push.
 
 ## Limitations
 
@@ -113,10 +115,12 @@ Honest trade-offs, chosen for a single-user tool on a home network:
 - **One reusable key.** Whoever has the key can send files until it's changed in `.env` and in the Shortcut.
 - **The PC's name is typed into the Shortcut.** Renaming the PC breaks the Shortcut until it's updated. (It used to hold the IP address, which broke two days in when the router gave the PC a new address; the name survives that.)
 - **HEIC may arrive as JPEG.** iOS can convert photos when the Shortcut receives them; whether the original HEIC is ever sent hasn't been verified yet.
+- **A slow upload can split a batch.** If one file (a long video) takes more than 5 seconds to arrive, the batch can get two notifications. Every file is still saved.
 - **Windows only.** It saves to Windows folders and uses Windows notifications.
 
 ## What I learned
 
+- **Debouncing:** wait until activity goes quiet, then act once. Each new file restarts a countdown, so 18 photos make one notification instead of 18.
 - **Networking basics:** IP addresses, ports, why a server must listen on `0.0.0.0` to be reachable from the Wi-Fi, and how Windows Firewall profiles (Private vs Public) and a local-subnet rule limit who can connect.
 - **Building an API:** FastAPI endpoints, file uploads, headers, and HTTP status codes (401, 413, 415, 422).
 - **Thinking like an attacker:** the sender controls the file name, so a name is input to validate, not trust. Fail closed. Do a check and an action in one step to avoid race conditions.
@@ -126,4 +130,4 @@ Honest trade-offs, chosen for a single-user tool on a home network:
 
 ## Ideas for later
 
-Sending links and text to the PC clipboard, sending multiple photos at once, PC to phone, and starting with Windows.
+Sending links and text to the PC clipboard, PC to phone, and starting with Windows.

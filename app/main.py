@@ -3,9 +3,11 @@ import os
 import re
 import secrets
 import unicodedata
+from collections import defaultdict
 from contextlib import asynccontextmanager
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from threading import Lock, Timer
 from typing import BinaryIO
 
 from dotenv import load_dotenv
@@ -169,17 +171,63 @@ def mark_as_downloaded(saved_file: Path) -> None:
         log.warning("Saved %s but could not tag it as downloaded: %r", saved_file.name, error)
 
 
-def notify_arrival(saved_file: Path) -> None:
+# Files that have arrived since the last pop-up: one list per folder
+waiting: defaultdict[Path, list[Path]] = defaultdict(list)
+
+
+def add_to_batch(saved_file: Path) -> None:
+    """Remember this file until its folder's pop-up is shown."""
+    folder = saved_file.parent
+    waiting[folder].append(saved_file)
+
+
+# Show the pop-up once this many seconds pass with no new file
+BATCH_SECONDS = 5
+# The countdown that's ticking for each folder
+timers: dict[Path, Timer] = {}
+
+
+def restart_countdown(folder: Path) -> None:
+    """Start this folder's countdown from the top, replacing one that's already ticking."""
+    if folder in timers:
+        timers[folder].cancel()
+    timers[folder] = Timer(BATCH_SECONDS, show_batch, args=[folder])
+    timers[folder].start()
+
+
+# Uploads and countdowns run at the same time; only whoever holds the lock may touch the lists
+batch_lock = Lock()
+
+
+def announce_later(saved_file: Path) -> None:
+    """Add the file to its folder's batch; the pop-up shows once no more files are arriving."""
+    with batch_lock:
+        add_to_batch(saved_file)
+        restart_countdown(saved_file.parent)
+
+
+def show_batch(folder: Path) -> None:
+    """The countdown ran out: empty the folder's list and show one pop-up for all of it."""
+    with batch_lock:
+        if folder not in waiting:
+            return  # a countdown that rang just too late to cancel already showed these
+        files = waiting.pop(folder)
+    notify_arrival(files)
+
+
+def notify_arrival(files: list[Path]) -> None:
     """Pop up a Windows notification; clicking it opens the folder (never runs the file)."""
     try:
         from windows_toasts import Toast, WindowsToaster
 
-        toast = Toast([f"Received {saved_file.name}", f"Saved in {saved_file.parent.name}"])
-        toast.launch_action = saved_file.parent.as_uri()
+        folder = files[0].parent
+        what = files[0].name if len(files) == 1 else f"{len(files)} files"
+        toast = Toast([f"Received {what}", f"Saved in {folder.name}"])
+        toast.launch_action = folder.as_uri()
         WindowsToaster("Lizard Drop").show_toast(toast)
     except Exception as error:
-        # The file is already saved; a missing pop-up must not turn that into a failure
-        log.warning("Saved %s, but the notification failed: %r", saved_file.name, error)
+        # The files are already saved; a missing pop-up must not turn that into a failure
+        log.warning("Saved %s file(s), but the notification failed: %r", len(files), error)
 
 
 @app.get("/")
@@ -219,5 +267,5 @@ def receive_file(request: Request, file: UploadFile):
 
     # 5. Record it, and let me know it arrived
     log.info("Saved %s (%s bytes) from %s", destination, size, client_ip(request))
-    notify_arrival(destination)
+    announce_later(destination)
     return {"saved_as": destination.name, "size": size}
